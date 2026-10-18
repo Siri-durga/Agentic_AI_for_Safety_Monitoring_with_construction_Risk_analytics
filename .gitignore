@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.sqlite3
+*.db
+buildsure.db
+
+# Models & Uploads
+*.pt
+backend/models/*.pt
+!backend/models/.gitkeep
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# ML Datasets and Runs
+ml/runs/
+ml/dataset/
+train/
+valid/
+test/
+*.cache
+runs/
+
+# Node
+node_modules/
+dist/
+build/
+*.local
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp

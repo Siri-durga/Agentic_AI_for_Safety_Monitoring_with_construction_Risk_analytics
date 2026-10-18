@@ -1,0 +1,4 @@
+# Keep backend/models directory
+*.pt
+!ppe_best.pt.example
+!.gitkeep
