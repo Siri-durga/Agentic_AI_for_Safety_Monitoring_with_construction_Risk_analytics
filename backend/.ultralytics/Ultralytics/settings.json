@@ -1,0 +1,21 @@
+{
+  "settings_version": "0.0.6",
+  "datasets_dir": "D:\\datasets",
+  "weights_dir": "D:\\Ai_Risk_Management\\weights",
+  "runs_dir": "D:\\Ai_Risk_Management\\runs",
+  "uuid": "0af2b256e3d2150e7c243abca5f3fd39b76e0baee00ac0217f2dab3318fc4b37",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "hub": true,
+  "mlflow": true,
+  "neptune": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}

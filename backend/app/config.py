@@ -19,12 +19,20 @@ class Settings(BaseSettings):
 
     OSHA_DATA_DIR: str = "data/osha"
     UPLOAD_DIR: str = "uploads"
+    REPORTS_DIR: str = "reports"
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )
+
+    @property
+    def resolved_database_url(self) -> str:
+        if self.DATABASE_URL.startswith("sqlite:///./") or self.DATABASE_URL == "sqlite:///buildsure.db":
+            db_file = (BASE_DIR / "buildsure.db").resolve()
+            return f"sqlite:///{db_file.as_posix()}"
+        return self.DATABASE_URL
 
     @property
     def upload_path(self) -> Path:
@@ -47,6 +55,14 @@ class Settings(BaseSettings):
         path = Path(self.YOLO_PPE_MODEL_PATH)
         if not path.is_absolute():
             path = BASE_DIR / path
+        return path
+
+    @property
+    def reports_path(self) -> Path:
+        path = Path(self.REPORTS_DIR)
+        if not path.is_absolute():
+            path = BASE_DIR / path
+        path.mkdir(parents=True, exist_ok=True)
         return path
 
 settings = Settings()

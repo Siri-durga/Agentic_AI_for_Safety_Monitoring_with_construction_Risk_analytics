@@ -9,9 +9,10 @@ import {
   Edit2,
   Trash2,
   RefreshCw,
-  Search
+  Search,
+  FileDown
 } from 'lucide-react';
-import { projectsApi } from '../api/client';
+import { projectsApi, reportsApi } from '../api/client';
 import Modal from '../components/Modal';
 
 const ProjectsPage = () => {
@@ -216,7 +217,14 @@ const ProjectsPage = () => {
                     <td className="py-4 px-6 text-slate-600">
                       {p.top_category || '—'}
                     </td>
-                    <td className="py-4 px-6 text-right space-x-2">
+                    <td className="py-4 px-6 text-right space-x-2 whitespace-nowrap">
+                      <button
+                        onClick={() => reportsApi.downloadProjectPdf(p.id).catch((err) => alert(err.response?.data?.detail || 'Failed to download project PDF.'))}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 transition-colors"
+                        title="Download Project Risk Report (PDF)"
+                      >
+                        <FileDown className="w-4 h-4" />
+                      </button>
                       <button
                         onClick={() => openEditModal(p)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100 transition-colors"

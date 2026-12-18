@@ -2,10 +2,17 @@ import os
 import io
 import json
 import uuid
+import hashlib
 import logging
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Set
 from datetime import datetime
+
+# Ensure ultralytics writes config inside workspace rather than restricted AppData
+_BASE_DIR_TMP = Path(__file__).resolve().parent.parent.parent
+_YOLO_CFG_DIR = _BASE_DIR_TMP / ".ultralytics"
+_YOLO_CFG_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("YOLO_CONFIG_DIR", str(_YOLO_CFG_DIR))
 
 import cv2
 import numpy as np
@@ -105,8 +112,8 @@ def init_vision_models():
 
     try:
         from ultralytics import YOLO
-    except ImportError:
-        logger.error("ultralytics package is not available. Vision features will run in fallback error mode.")
+    except Exception as e:
+        logger.error(f"ultralytics package failed to load ({e}). Vision features will run in fallback error mode.")
         return
 
     # 1. Load custom fine-tuned PPE model
@@ -586,7 +593,9 @@ async def process_image_upload(
     db: Session,
     user_conf: Optional[float] = None,
     high_accuracy: bool = False,
-    mode: Optional[str] = None
+    mode: Optional[str] = None,
+    zone: Optional[str] = None,
+    uploaded_by_user_id: Optional[int] = None
 ) -> Dict[str, Any]:
     """
     Main asynchronous non-blocking worker for AI Vision analysis.
@@ -601,7 +610,9 @@ async def process_image_upload(
         db,
         user_conf,
         high_accuracy,
-        mode
+        mode,
+        zone,
+        uploaded_by_user_id
     )
 
 def _process_image_upload_sync(
@@ -612,19 +623,33 @@ def _process_image_upload_sync(
     db: Session,
     user_conf: Optional[float] = None,
     high_accuracy: bool = False,
-    mode: Optional[str] = None
+    mode: Optional[str] = None,
+    zone: Optional[str] = None,
+    uploaded_by_user_id: Optional[int] = None
 ) -> Dict[str, Any]:
-    start_time = datetime.utcnow()
+    # 1. Server accepts upload & generates unique IDs and UTC upload timestamp immediately
+    uploaded_at = datetime.utcnow()
+    image_hash = hashlib.sha256(image_bytes).hexdigest()
+    image_uid = f"IMG-{uploaded_at.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+    analysis_session_id = f"SESSION-{uploaded_at.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
 
-    # 1. Open and transpose image
+    # Open and transpose image
     try:
         pil_image = Image.open(io.BytesIO(image_bytes))
+        orig_format = pil_image.format or "JPEG"
         pil_image = ImageOps.exif_transpose(pil_image)
         pil_image = pil_image.convert("RGB")
     except Exception as e:
         raise ValueError(f"Corrupt or unreadable image file: {e}")
 
     orig_w, orig_h = pil_image.size
+    image_metadata = {
+        "original_filename": filename,
+        "format": orig_format,
+        "width": orig_w,
+        "height": orig_h,
+        "size_bytes": len(image_bytes),
+    }
 
     # Resize if excessive
     max_dim = 1920
@@ -641,7 +666,9 @@ def _process_image_upload_sync(
     pil_image.save(orig_path, format="JPEG", quality=92)
     original_url = f"/uploads/{orig_filename}"
 
-    # 3. Model Inference Execution
+    # 3. Record analysis start timestamp & execute Model Inference
+    analysis_started_at = datetime.utcnow()
+    start_time = analysis_started_at
     ppe_model, person_model, fallback_model = get_loaded_models()
     effective_mode = (mode or VISION_MODE).lower().strip()
 
@@ -670,16 +697,13 @@ def _process_image_upload_sync(
         coco_preds = _predict_raw_yolo(fallback_model, pil_image, conf=0.30, imgsz=640)
         general_objects = [d for d in coco_preds if d["kind"] not in {"ppe_worn", "ppe_missing"}]
 
-    # 4. Generate Annotations
-    annotated_url = None
-    annotated_path = None
-    if detections or persons:
-        annotated_img = render_annotated_image(pil_image, detections, persons)
-        ann_filename = f"annotated_{file_id}.jpg"
-        ann_path = upload_dir / ann_filename
-        annotated_img.save(ann_path, format="JPEG", quality=88)
-        annotated_url = f"/uploads/{ann_filename}"
-        annotated_path = str(ann_path)
+    # 4. Generate Annotations (always produce annotated copy so UI & PDF reports always have both views)
+    annotated_img = render_annotated_image(pil_image, detections, persons)
+    ann_filename = f"annotated_{file_id}.jpg"
+    ann_path = upload_dir / ann_filename
+    annotated_img.save(ann_path, format="JPEG", quality=88)
+    annotated_url = f"/uploads/{ann_filename}"
+    annotated_path = str(ann_path)
 
     # 5. Calculate Metrics & Risk Level
     workers_count = len(persons) if persons else sum(1 for d in detections if d["kind"] == "person")
@@ -736,10 +760,14 @@ def _process_image_upload_sync(
         from app.models import Project, Hazard, Incident
         proj = db.query(Project).filter(Project.id == project_id).first()
         if proj:
-            risk_score_before = proj.current_risk_score
-            h_candidates, inc_candidates = _generate_hazard_candidates(detections, project_id, db)
+            risk_score_before = calculate_project_risk_score(proj.hazards)["score"]
+            # Image-specific hazard generation (one per violation category for this image)
+            h_candidates, inc_candidates = classify_detections(detections, project_id, existing_open_titles=set())
 
             for cand in h_candidates:
+                if zone:
+                    cand["zone"] = zone
+                cand["analysis_session_id"] = analysis_session_id
                 h = Hazard(**cand)
                 db.add(h)
                 db.flush()
@@ -749,26 +777,78 @@ def _process_image_upload_sync(
                 i = Incident(**inc)
                 db.add(i)
 
-            proj.current_risk_score = calculate_project_risk_score(db, project_id)
-            risk_score_after = proj.current_risk_score
+            db.flush()
+            db.refresh(proj)
+            risk_score_after = calculate_project_risk_score(proj.hazards)["score"]
             db.commit()
 
-    inference_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
+    analysis_completed_at = datetime.utcnow()
+    inference_ms = int((analysis_completed_at - start_time).total_seconds() * 1000)
 
-    # 8. Record in Database
+    # 8. Record in Database (VisionAnalysis + AnalysisSession + VisionDetection rows)
     analysis_record = None
     if db is not None:
-        from app.models import VisionAnalysis
+        from app.models import VisionAnalysis, AnalysisSession, VisionDetection
         analysis_record = VisionAnalysis(
             project_id=project_id,
-            original_path=str(orig_path),
-            annotated_path=annotated_path,
+            image_uid=image_uid,
+            analysis_session_id=analysis_session_id,
+            original_path=original_url,
+            annotated_path=annotated_url,
             model_type=model_meta_resp["type"],
             detections=detections,
-            summary={**summary_data, "persons": persons, "mode": effective_mode},
-            inference_ms=inference_ms
+            summary={**summary_data, "persons": persons, "mode": effective_mode, "general_objects": general_objects},
+            inference_ms=inference_ms,
+            image_hash=image_hash,
+            image_metadata=image_metadata,
+            zone=zone,
+            orchestration_status="pending",
+            uploaded_by_user_id=uploaded_by_user_id,
+            uploaded_at=uploaded_at,
+            analysis_started_at=analysis_started_at,
+            analysis_completed_at=analysis_completed_at
         )
         db.add(analysis_record)
+        db.flush()
+
+        db.add(AnalysisSession(
+            session_uid=analysis_session_id,
+            vision_analysis_id=analysis_record.id,
+            project_id=project_id,
+            uploaded_by_user_id=uploaded_by_user_id,
+            status="pending",
+            uploaded_at=uploaded_at,
+            analysis_started_at=analysis_started_at,
+            analysis_completed_at=analysis_completed_at,
+        ))
+
+        # Link created hazards/incidents to this vision_analysis_id & session
+        for h in hazards_created:
+            h.vision_analysis_id = analysis_record.id
+            h.analysis_session_id = analysis_session_id
+
+        # Persist relational VisionDetection records
+        for det in detections:
+            bx1, by1, bx2, by2 = det.get("bbox", [0, 0, 0, 0])
+            bcx, bcy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+            matched_worker = None
+            for p in persons:
+                px1, py1, px2, py2 = p.get("bbox", [0, 0, 0, 0])
+                if px1 <= bcx <= px2 and py1 <= bcy <= py2:
+                    matched_worker = f"W-CAM-{p.get('id', 1):03d}"
+                    break
+            db.add(VisionDetection(
+                vision_analysis_id=analysis_record.id,
+                analysis_session_id=analysis_session_id,
+                project_id=project_id,
+                class_name=det.get("class_name", "unknown"),
+                kind=det.get("kind", "other"),
+                confidence=float(det.get("confidence", 0.0)),
+                bbox=det.get("bbox", []),
+                worker_track_id=matched_worker,
+                zone=zone
+            ))
+
         db.commit()
         db.refresh(analysis_record)
 
@@ -780,6 +860,14 @@ def _process_image_upload_sync(
 
     return {
         "analysis_id": analysis_record.id if analysis_record else None,
+        "image_uid": image_uid,
+        "analysis_session_id": analysis_session_id,
+        "image_hash": image_hash,
+        "image_metadata": image_metadata,
+        "zone": zone,
+        "uploaded_at": uploaded_at,
+        "analysis_started_at": analysis_started_at,
+        "analysis_completed_at": analysis_completed_at,
         "original_url": original_url,
         "annotated_url": annotated_url,
         "model": model_meta_resp,
@@ -1012,11 +1100,34 @@ def classify_detections(
         "compliance_pct": calculate_compliance(worn, missing)
     }
 
-def analyze_image_file(image_path: str, model_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    ppe_model, _, _ = get_loaded_models()
-    if not ppe_model:
-        return []
-    with Image.open(image_path) as im:
-        preds = _predict_raw_yolo(ppe_model, im, conf=VISION_CONF, imgsz=640)
-    return preds
+def analyze_image_file(image_path: Path, model_path: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[Path], str]:
+    """
+    Analyzes a saved image file using PPE model or fallback COCO model,
+    renders an annotated copy alongside the original, and returns (detections, annotated_path, note).
+    """
+    image_path = Path(image_path)
+    ppe_model, person_model, fallback_model = get_loaded_models()
+    active_model = ppe_model or fallback_model
+    if not active_model:
+        return [], None, "vision model unavailable"
+
+    try:
+        with Image.open(image_path) as im:
+            im_rgb = ImageOps.exif_transpose(im).convert("RGB")
+            if ppe_model is not None and person_model is not None and VISION_MODE == "two_stage":
+                detections, persons = _run_two_stage_inference(im_rgb, ppe_model, person_model)
+            else:
+                detections, persons = _run_single_stage_inference(im_rgb, active_model)
+
+            annotated_path = None
+            if detections or persons:
+                annotated_img = render_annotated_image(im_rgb, detections, persons)
+                annotated_path = image_path.parent / f"annotated_{image_path.name}"
+                annotated_img.save(annotated_path, format="JPEG", quality=88)
+
+            note = "analyzed with PPE model" if active_model == ppe_model else "analyzed with fallback COCO model"
+            return detections, annotated_path, note
+    except Exception as e:
+        logger.warning(f"[Vision] analyze_image_file error: {e}")
+        return [], None, f"vision inference error: {str(e)}"
 

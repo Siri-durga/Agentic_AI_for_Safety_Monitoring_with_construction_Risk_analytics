@@ -1,14 +1,16 @@
 from typing import List, Optional
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
+
 from app.database import get_db
-from app.models import SiteObservation, Project, Hazard, User
+from app.models import SiteObservation, Hazard, User
 from app.schemas import SiteObservationCreate, SiteObservationOut
 from app.services.rules import evaluate_observation_rules
-from app.deps import get_current_user
+from app.deps import get_current_user, get_accessible_project_ids, verify_project_access
 
 router = APIRouter(prefix="/api/observations", tags=["observations"])
+
 
 @router.get("", response_model=List[SiteObservationOut])
 def get_observations(
@@ -18,8 +20,16 @@ def get_observations(
 ):
     query = db.query(SiteObservation)
     if project_id is not None:
+        verify_project_access(db, current_user, project_id, require_write=False)
         query = query.filter(SiteObservation.project_id == project_id)
+    else:
+        accessible_ids = get_accessible_project_ids(db, current_user)
+        if accessible_ids is not None:
+            if not accessible_ids:
+                return []
+            query = query.filter(SiteObservation.project_id.in_(accessible_ids))
     return query.order_by(SiteObservation.observed_at.desc()).all()
+
 
 @router.post("", response_model=SiteObservationOut, status_code=status.HTTP_201_CREATED)
 def create_observation(
@@ -27,9 +37,7 @@ def create_observation(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == obs_in.project_id).first()
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    verify_project_access(db, current_user, obs_in.project_id, require_write=True)
 
     obs = SiteObservation(
         project_id=obs_in.project_id,
@@ -43,9 +51,8 @@ def create_observation(
         notes=obs_in.notes
     )
     db.add(obs)
-    db.flush()  # assign ID
+    db.flush()
 
-    # A new observation immediately triggers rule detection
     open_hazards = db.query(Hazard).filter(
         Hazard.project_id == obs_in.project_id,
         Hazard.status == "Open"

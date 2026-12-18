@@ -20,7 +20,12 @@ const LoginPage = () => {
       navigate('/app');
     } catch (err) {
       console.error(err);
-      setError(err.response?.data?.detail || 'Invalid email or password. Please try again.');
+      setError(
+        err.response?.data?.detail ||
+        (!err.response
+          ? 'Cannot connect to backend server at http://localhost:8000. Please ensure the backend is running.'
+          : 'Invalid email or password. Please try again.')
+      );
     } finally {
       setSubmitting(false);
     }

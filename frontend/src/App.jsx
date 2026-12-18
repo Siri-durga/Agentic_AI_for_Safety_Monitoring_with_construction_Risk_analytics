@@ -10,14 +10,16 @@ import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import OverviewPage from './pages/OverviewPage';
+import SafetyMonitoringPage from './pages/SafetyMonitoringPage';
 import ProjectsPage from './pages/ProjectsPage';
 import SiteRisksPage from './pages/SiteRisksPage';
 import AiVisionPage from './pages/AiVisionPage';
 import SafetyIncidentsPage from './pages/SafetyIncidentsPage';
 import AiAgentsPage from './pages/AiAgentsPage';
+import AgentDashboardPage from './pages/AgentDashboardPage';
+import EventDetailPage from './pages/EventDetailPage';
+import AdminUsersPage from './pages/AdminUsersPage';
 import AlertsPage from './pages/AlertsPage';
-import MilestonePlaceholderPage from './pages/MilestonePlaceholderPage';
-import { FileCheck2, Coins } from 'lucide-react';
 
 const ProtectedLayout = () => {
   const { isAuthenticated, loading } = useAuth();
@@ -79,33 +81,17 @@ function App() {
           {/* Protected Workspace Routes */}
           <Route path="/app" element={<ProtectedLayout />}>
             <Route index element={<OverviewPage />} />
+            <Route path="safety-monitoring" element={<SafetyMonitoringPage />} />
             <Route path="projects" element={<ProjectsPage />} />
             <Route path="site-risks" element={<SiteRisksPage />} />
             <Route path="vision" element={<AiVisionPage />} />
             <Route path="incidents" element={<SafetyIncidentsPage />} />
-            <Route
-              path="compliance"
-              element={
-                <MilestonePlaceholderPage
-                  title="Compliance & Regulatory Audit Engine"
-                  milestone="Milestone 2"
-                  description="Automated cross-referencing of subcontractor work permits, city safety inspections, and OSHA statutory compliance checklists."
-                  icon={FileCheck2}
-                />
-              }
-            />
-            <Route
-              path="insurance"
-              element={
-                <MilestonePlaceholderPage
-                  title="Insurance Underwriting & Actuarial Risk Analysis"
-                  milestone="Milestone 3"
-                  description="Real-time loss projection metrics, risk mitigation credit proofs, and automated broker risk audit pack generation."
-                  icon={Coins}
-                />
-              }
-            />
+            <Route path="compliance" element={<AgentDashboardPage fixedAgentName="safety_compliance" />} />
+            <Route path="insurance" element={<AgentDashboardPage fixedAgentName="insurance_risk" />} />
             <Route path="agents" element={<AiAgentsPage />} />
+            <Route path="agents/:agentName" element={<AgentDashboardPage />} />
+            <Route path="events/:eventId" element={<EventDetailPage />} />
+            <Route path="admin/users" element={<AdminUsersPage />} />
             <Route path="alerts" element={<AlertsPage />} />
           </Route>
 

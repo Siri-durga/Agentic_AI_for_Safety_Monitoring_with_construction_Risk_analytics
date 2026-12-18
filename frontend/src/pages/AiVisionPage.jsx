@@ -25,9 +25,12 @@ import {
   UserCheck,
   UserX,
   HelpCircle,
-  Zap
+  Zap,
+  ImageOff,
+  FileDown
 } from 'lucide-react';
-import { visionApi, projectsApi } from '../api/client';
+import { visionApi, projectsApi, reportsApi } from '../api/client';
+import { formatLocalDateTime } from '../utils/dateFormat';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -43,7 +46,9 @@ const AiVisionPage = () => {
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [zone, setZone] = useState('Zone B - Scaffold Level 4');
   const [createHazards, setCreateHazards] = useState(false);
+  const [downloadingPdfId, setDownloadingPdfId] = useState(null);
   const [confidence, setConfidence] = useState(0.20);
   const [highAccuracy, setHighAccuracy] = useState(false);
   const [visionMode, setVisionMode] = useState('two_stage');
@@ -61,6 +66,8 @@ const AiVisionPage = () => {
   // History state
   const [history, setHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [imageErrors, setImageErrors] = useState({});
+  const [sideBySideErrors, setSideBySideErrors] = useState({ orig: false, ann: false });
 
   const fileInputRef = useRef(null);
 
@@ -123,6 +130,7 @@ const AiVisionPage = () => {
     setPreviewUrl(url);
     setAnalysisResult(null);
     setHardExampleSaved(false);
+    setSideBySideErrors({ orig: false, ann: false });
   };
 
   const handleDrop = (e) => {
@@ -158,12 +166,16 @@ const AiVisionPage = () => {
       if (selectedProjectId) {
         formData.append('project_id', selectedProjectId);
       }
+      if (zone && zone.trim()) {
+        formData.append('zone', zone.trim());
+      }
       formData.append('create_hazards', createHazards ? 'true' : 'false');
       formData.append('conf', confidence.toString());
       formData.append('high_accuracy', highAccuracy ? 'true' : 'false');
       formData.append('mode', visionMode);
 
       const res = await visionApi.predict(formData);
+      setSideBySideErrors({ orig: false, ann: false });
       setAnalysisResult(res.data);
       fetchHistory();
     } catch (err) {
@@ -192,35 +204,83 @@ const AiVisionPage = () => {
     }
   };
 
-  const handleReopenHistory = (item) => {
-    setAnalysisResult({
-      analysis_id: item.id,
-      original_url: item.original_path,
-      annotated_url: item.annotated_path,
-      model: {
-        name: item.model_type === 'ppe_custom' ? 'YOLOv8-PPE-TwoStage' : 'YOLOv8n-COCO',
-        type: item.model_type,
-        classes: [],
-        trained_map50: null
-      },
-      mode: item.summary?.mode || 'two_stage',
-      inference_ms: item.inference_ms,
-      image_size: { w: 0, h: 0 },
-      detections: item.detections || [],
-      persons: item.summary?.persons || [],
-      summary: item.summary || {},
-      general_objects: [],
-      hazards_created: [],
-      recommendations: [],
-      message: null
-    });
+  const handleReopenHistory = async (item) => {
+    setSideBySideErrors({ orig: false, ann: false });
+    try {
+      const res = await visionApi.getAnalysis(item.id);
+      const data = res.data;
+      setAnalysisResult({
+        analysis_id: data.id,
+        image_uid: data.image_uid,
+        analysis_session_id: data.analysis_session_id,
+        image_hash: data.image_hash,
+        uploaded_at: data.uploaded_at || data.created_at,
+        analysis_started_at: data.analysis_started_at || data.created_at,
+        analysis_completed_at: data.analysis_completed_at,
+        orchestration_status: data.orchestration_status,
+        original_url: data.original_path,
+        annotated_url: data.annotated_path,
+        model: {
+          name: data.model_type === 'ppe_custom' ? 'YOLOv8-PPE-TwoStage' : 'YOLOv8n-COCO',
+          type: data.model_type,
+          classes: [],
+          trained_map50: null
+        },
+        mode: data.summary?.mode || 'two_stage',
+        inference_ms: data.inference_ms,
+        image_size: { w: 0, h: 0 },
+        detections: data.detections || [],
+        persons: data.summary?.persons || [],
+        summary: data.summary || {},
+        safety_events: data.safety_events || [],
+        alerts: data.alerts || [],
+        general_objects: [],
+        hazards_created: [],
+        recommendations: [],
+        message: null
+      });
+    } catch (err) {
+      console.warn('Could not fetch full analysis detail, using history item:', err);
+      setAnalysisResult({
+        analysis_id: item.id,
+        original_url: item.original_path,
+        annotated_url: item.annotated_path,
+        model: {
+          name: item.model_type === 'ppe_custom' ? 'YOLOv8-PPE-TwoStage' : 'YOLOv8n-COCO',
+          type: item.model_type,
+          classes: [],
+          trained_map50: null
+        },
+        mode: item.summary?.mode || 'two_stage',
+        inference_ms: item.inference_ms,
+        image_size: { w: 0, h: 0 },
+        detections: item.detections || [],
+        persons: item.summary?.persons || [],
+        summary: item.summary || {},
+        safety_events: item.safety_events || [],
+        alerts: item.alerts || [],
+        general_objects: [],
+        hazards_created: [],
+        recommendations: [],
+        message: null
+      });
+    }
     window.scrollTo({ top: 300, behavior: 'smooth' });
   };
 
   const getFullImgUrl = (relPath) => {
     if (!relPath) return '';
     if (relPath.startsWith('http://') || relPath.startsWith('https://')) return relPath;
-    return `${API_BASE}${relPath}`;
+    let clean = relPath.replace(/\\/g, '/');
+    const uploadsIdx = clean.indexOf('/uploads/');
+    if (uploadsIdx !== -1) {
+      clean = clean.substring(uploadsIdx);
+    } else if (clean.startsWith('uploads/')) {
+      clean = '/' + clean;
+    } else if (!clean.startsWith('/')) {
+      clean = `/uploads/${clean.split('/').pop()}`;
+    }
+    return `${API_BASE}${clean}`;
   };
 
   const renderBadge = (status, label) => {
@@ -469,12 +529,12 @@ const AiVisionPage = () => {
           </div>
         </div>
 
-        {/* Action Controls: Project Association & Analyze Button */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+        {/* Action Controls: Project Association, Zone & Analyze Button */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-2">
           {/* Project Dropdown */}
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-slate-700 uppercase tracking-wider block">
-              Associate with Project (Optional)
+              Associate with Project
             </label>
             <select
               value={selectedProjectId}
@@ -488,6 +548,28 @@ const AiVisionPage = () => {
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Zone Selector */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-700 uppercase tracking-wider block">
+              Site Zone
+            </label>
+            <input
+              type="text"
+              value={zone}
+              onChange={(e) => setZone(e.target.value)}
+              list="buildsure-zone-options"
+              placeholder="e.g. Zone B - Scaffold Level 4"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-slate-800 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:bg-white focus:outline-none transition-all"
+            />
+            <datalist id="buildsure-zone-options">
+              <option value="Zone B - Scaffold Level 4" />
+              <option value="Zone C - Trench Excavation" />
+              <option value="Zone A - Heavy Traffic Lane" />
+              <option value="Zone D - Material Staging Yard" />
+              <option value="Zone E - Rooftop Operations" />
+            </datalist>
           </div>
 
           {/* Create Hazards Checkbox */}
@@ -769,11 +851,19 @@ const AiVisionPage = () => {
                   Original Site Photo
                 </span>
                 <div className="bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center min-h-[360px]">
-                  <img
-                    src={getFullImgUrl(analysisResult.original_url)}
-                    alt="Original Upload"
-                    className="max-h-[460px] object-contain w-full"
-                  />
+                  {sideBySideErrors.orig || !analysisResult.original_url ? (
+                    <div className="flex flex-col items-center justify-center text-slate-400 gap-2 p-6 text-center select-none">
+                      <ImageOff className="w-8 h-8 text-slate-500" />
+                      <span className="text-xs font-medium text-slate-400">Image unavailable</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={getFullImgUrl(analysisResult.original_url)}
+                      alt="Original Upload"
+                      onError={() => setSideBySideErrors((prev) => ({ ...prev, orig: true }))}
+                      className="max-h-[460px] object-contain w-full"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -783,14 +873,20 @@ const AiVisionPage = () => {
                   AI Model Detections (Numbered Worker Badges & Gear)
                 </span>
                 <div className="bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center min-h-[360px]">
-                  {analysisResult.annotated_url ? (
+                  {sideBySideErrors.ann || !analysisResult.annotated_url ? (
+                    <div className="flex flex-col items-center justify-center text-slate-400 gap-2 p-6 text-center select-none">
+                      <ImageOff className="w-8 h-8 text-slate-500" />
+                      <span className="text-xs font-medium text-slate-400">
+                        {analysisResult.annotated_url ? 'Image unavailable' : 'No annotations generated'}
+                      </span>
+                    </div>
+                  ) : (
                     <img
                       src={getFullImgUrl(analysisResult.annotated_url)}
                       alt="Annotated Detections"
+                      onError={() => setSideBySideErrors((prev) => ({ ...prev, ann: true }))}
                       className="max-h-[460px] object-contain w-full"
                     />
-                  ) : (
-                    <div className="text-slate-400 text-xs">No annotations generated</div>
                   )}
                 </div>
               </div>
@@ -955,6 +1051,221 @@ const AiVisionPage = () => {
               </div>
             </div>
           )}
+
+          {/* Milestone 2 Safety Decision Engine & Alerts Bridge */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-blue-600" />
+                  Milestone 2 Safety Decision Engine &amp; Alert Bridge
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Structured safety events and deduplicated alerts generated directly from this AI Vision scan
+                </p>
+              </div>
+              <Link
+                to="/app/safety-monitoring"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition-colors border border-blue-200"
+              >
+                <span>View Full Safety Dashboard</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {/* Generated Alerts */}
+            {analysisResult.alerts && analysisResult.alerts.length > 0 ? (
+              <div className="space-y-3">
+                <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block">
+                  Generated / Updated Safety Alerts ({analysisResult.alerts.length})
+                </span>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {analysisResult.alerts.map((alt) => (
+                    <div
+                      key={alt.id}
+                      className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/40 text-xs flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="font-mono font-bold text-slate-600">Alert #{alt.id}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                alt.risk_level === 'High'
+                                  ? 'bg-red-100 text-red-700'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {alt.risk_level} Risk
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
+                              {alt.status || 'Open'}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="font-bold text-slate-900 mb-1">{alt.message}</p>
+                        <p className="text-[11px] text-slate-600 mb-1">
+                          <strong>Worker:</strong> {alt.worker_id} | <strong>Zone:</strong> {alt.zone}
+                        </p>
+                        <p className="text-[11px] text-slate-500 italic">
+                          <strong>Action:</strong> {alt.recommended_action}
+                        </p>
+                      </div>
+                      <div className="mt-2 pt-2 border-t border-rose-200/60 flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Officer: {alt.assigned_officer}</span>
+                        {(alt.repeat_count || 1) > 1 && (
+                          <span className="font-bold text-blue-700">
+                            Logged {alt.repeat_count}x (Dedup Active)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Structured Safety Events Table */}
+            {analysisResult.safety_events && analysisResult.safety_events.length > 0 ? (
+              <div className="space-y-2 pt-2">
+                <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block">
+                  Structured Safety Events ({analysisResult.safety_events.length})
+                </span>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-400 uppercase">
+                        <th className="pb-1.5">Event ID</th>
+                        <th className="pb-1.5">Worker</th>
+                        <th className="pb-1.5">Violation</th>
+                        <th className="pb-1.5 text-center">Risk</th>
+                        <th className="pb-1.5 text-center">Alert Req.</th>
+                        <th className="pb-1.5">Decision Engine Rationale</th>
+                        <th className="pb-1.5 text-right">Trace &amp; PDF</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {analysisResult.safety_events.map((ev) => (
+                        <tr key={ev.id} className="hover:bg-slate-50/70">
+                          <td className="py-2 font-mono font-semibold text-slate-600">{ev.id}</td>
+                          <td className="py-2 font-bold text-slate-900">{ev.worker_id}</td>
+                          <td className="py-2 text-slate-800">{ev.violation_category}</td>
+                          <td className="py-2 text-center">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                ev.risk_level === 'High'
+                                  ? 'bg-red-100 text-red-700'
+                                  : ev.risk_level === 'Medium'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              {ev.risk_level}
+                            </span>
+                          </td>
+                          <td className="py-2 text-center">
+                            {ev.alert_required ? (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700">
+                                Yes
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-500">
+                                No
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 text-slate-600 max-w-xs truncate" title={ev.decision_reason}>
+                            {ev.decision_reason}
+                          </td>
+                          <td className="py-2 text-right whitespace-nowrap space-x-2">
+                            <Link
+                              to={`/app/events/${ev.id}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-[11px]"
+                            >
+                              <Eye className="w-3 h-3" /> Details
+                            </Link>
+                            <button
+                              type="button"
+                              disabled={downloadingPdfId === ev.id}
+                              onClick={async () => {
+                                setDownloadingPdfId(ev.id);
+                                try {
+                                  await reportsApi.downloadEventPdf(ev.id);
+                                } finally {
+                                  setDownloadingPdfId(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-[11px] disabled:opacity-50"
+                            >
+                              <FileDown className="w-3 h-3" /> {downloadingPdfId === ev.id ? '...' : 'PDF'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              (!analysisResult.alerts || analysisResult.alerts.length === 0) && (
+                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    No safety violations or alerts required for this scan. The site conforms with required safety thresholds.
+                  </span>
+                </div>
+              )
+            )}
+          </div>
+
+          {/* Multi-Agent Orchestration Trace */}
+          {analysisResult.orchestration_summary && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Cpu className="w-5 h-5 text-indigo-600" />
+                    Multi-Agent Evidence Analysis ({analysisResult.orchestration_summary.overall_status || analysisResult.orchestration_status})
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {analysisResult.image_uid || `Image #${analysisResult.analysis_id}`} • Session{' '}
+                    <span className="font-mono font-semibold text-slate-700">{analysisResult.analysis_session_id || 'N/A'}</span>{' '}
+                    • SHA-256: <span className="font-mono">{analysisResult.image_hash?.slice(0, 12) || 'n/a'}...</span>
+                  </p>
+                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 mt-1">
+                    <span><strong>Uploaded:</strong> {formatLocalDateTime(analysisResult.uploaded_at)}</span>
+                    <span><strong>Started:</strong> {formatLocalDateTime(analysisResult.analysis_started_at)}</span>
+                    <span><strong>Completed:</strong> {formatLocalDateTime(analysisResult.analysis_completed_at)}</span>
+                  </div>
+                </div>
+                <Link
+                  to={`/app?vision_analysis_id=${analysisResult.analysis_id}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold border border-indigo-200"
+                >
+                  Open Command Center <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  ...(analysisResult.orchestration_summary.completed_agents || []).map((k) => [k, 'completed']),
+                  ...(analysisResult.orchestration_summary.failed_agents || []).map((k) => [k, 'failed']),
+                ].map(([agentKey, st]) => (
+                  <Link
+                    key={agentKey}
+                    to={`/app/agents/${agentKey}?vision_analysis_id=${analysisResult.analysis_id}`}
+                    className="p-3 rounded-xl border border-slate-200 hover:border-blue-400 bg-slate-50/70 transition-colors"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800 capitalize">{agentKey.replace(/_/g, ' ')}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        st === 'completed' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                      }`}>{st}</span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -986,12 +1297,20 @@ const AiVisionPage = () => {
                 onClick={() => handleReopenHistory(item)}
                 className="group border border-slate-200 rounded-xl overflow-hidden hover:border-blue-500 hover:shadow-md cursor-pointer transition-all bg-slate-50 flex flex-col"
               >
-                <div className="h-28 bg-slate-900 overflow-hidden relative">
-                  <img
-                    src={getFullImgUrl(item.annotated_path || item.original_path)}
-                    alt={`Analysis ${item.id}`}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                  />
+                <div className="h-28 bg-slate-900 overflow-hidden relative flex items-center justify-center">
+                  {imageErrors[item.id] || !(item.annotated_path || item.original_path) ? (
+                    <div className="flex flex-col items-center justify-center text-slate-400 gap-1.5 p-2 text-center select-none">
+                      <ImageOff className="w-5 h-5 text-slate-500" />
+                      <span className="text-[10px] font-medium text-slate-400 leading-tight">Image unavailable</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={getFullImgUrl(item.annotated_path || item.original_path)}
+                      alt={`Analysis ${item.id}`}
+                      onError={() => setImageErrors((prev) => ({ ...prev, [item.id]: true }))}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                    />
+                  )}
                   <span
                     className={`absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-black ${
                       item.summary?.image_risk_level === 'High'
@@ -1006,10 +1325,10 @@ const AiVisionPage = () => {
                 </div>
                 <div className="p-2 text-[11px] space-y-0.5 bg-white flex-1">
                   <div className="font-bold text-slate-800 truncate">
-                    Scan #{item.id}
+                    {item.image_uid || `Scan #${item.id}`}
                   </div>
-                  <div className="text-[10px] text-slate-400">
-                    {new Date(item.created_at).toLocaleDateString()}
+                  <div className="text-[10px] text-slate-400 truncate" title={formatLocalDateTime(item.uploaded_at || item.created_at)}>
+                    {formatLocalDateTime(item.uploaded_at || item.created_at)}
                   </div>
                   <div className="text-[10px] text-blue-600 font-semibold">
                     {item.summary?.violations?.length || 0} violations

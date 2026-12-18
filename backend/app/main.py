@@ -4,15 +4,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.database import engine, Base
+from app.database import engine, Base, migrate_db
 from app.services.vision import init_vision_models
 from app.routers import (
     auth, projects, hazards, incidents, observations,
-    images, dashboard, alerts, benchmarks, agent, health, vision
+    images, dashboard, alerts, benchmarks, agent, health, vision,
+    safety_events, safety_analytics, reports
 )
 
-# Initialize database schema tables
-Base.metadata.create_all(bind=engine)
+# Initialize and migrate database schema tables
+migrate_db()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -22,8 +23,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BuildSure AI API",
-    description="Agentic Construction Risk Intelligence Platform - Milestone 1",
-    version="1.0.0",
+    description="Agentic Construction Risk Intelligence Platform - Milestones 1 & 2: Safety Monitoring & Construction Risk Analytics",
+    version="2.0.0",
     lifespan=lifespan
 )
 
@@ -52,12 +53,15 @@ app.include_router(benchmarks.router)
 app.include_router(agent.router)
 app.include_router(health.router)
 app.include_router(vision.router)
+app.include_router(safety_events.router)
+app.include_router(safety_analytics.router)
+app.include_router(reports.router)
 
 @app.get("/")
 def root():
     return {
         "platform": "BuildSure AI",
-        "milestone": "Milestone 1: Site Risk Monitoring & Hazard Detection",
+        "milestone": "Milestone 2: Agentic AI for Safety Monitoring with Construction Risk Analytics",
         "docs_url": "/docs",
         "health_url": "/api/health"
     }

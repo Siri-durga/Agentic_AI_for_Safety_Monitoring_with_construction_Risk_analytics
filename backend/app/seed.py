@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
-from app.database import SessionLocal, engine, Base
+from app.database import SessionLocal, migrate_db
 from app.models import (
-    User, Project, Hazard, Incident, SiteObservation, Alert
+    User, Project, ProjectMember, Hazard, Incident, SiteObservation, Alert, SafetyEvent
 )
 from app.security import get_password_hash
 from app.services.scoring import calculate_hazard_score
@@ -9,13 +9,13 @@ from scripts.prepare_osha import prepare_and_load_osha_benchmarks
 
 def seed_database():
     """Idempotent database seeding for BuildSure AI."""
-    Base.metadata.create_all(bind=engine)
+    migrate_db()
     db = SessionLocal()
 
     try:
         print("[Seed] Starting idempotent database seed...")
 
-        # 1. Demo User
+        # 1. Demo User (Admin)
         demo_email = "demo@buildsure.ai"
         user = db.query(User).filter(User.email == demo_email).first()
         if not user:
@@ -23,30 +23,70 @@ def seed_database():
                 name="Demo Safety Officer",
                 email=demo_email,
                 password_hash=get_password_hash("Demo@12345"),
-                role="admin"
+                role="Admin",
+                is_active=True
             )
             db.add(user)
             db.commit()
             db.refresh(user)
             print(f"[Seed] Created demo user: {demo_email}")
         else:
+            if user.role in ("admin", "user"):
+                user.role = "Admin"
+                db.commit()
             print(f"[Seed] Demo user already exists: {demo_email}")
 
-        # 2. Three Projects
+        # 2. Three Projects with configured zones & ownership
         project_defs = [
-            {"name": "North Tower Development", "location": "Sector 4, Downtown Core", "status": "Active"},
-            {"name": "Metro Line Extension", "location": "West Corridor Station 12", "status": "Active"},
-            {"name": "Harbour Logistics Hub", "location": "Berth 7, South Port", "status": "Active"},
+            {
+                "name": "North Tower Development",
+                "location": "Sector 4, Downtown Core",
+                "status": "Active",
+                "zones": ["Zone A - Excavation Pit", "Zone B - Scaffold Level 4", "Zone E - Rooftop Operations"]
+            },
+            {
+                "name": "Metro Line Extension",
+                "location": "West Corridor Station 12",
+                "status": "Active",
+                "zones": ["Zone C - Underground Transit Tunnel", "Zone A - Trench Shaft", "Zone D - Material Staging Yard"]
+            },
+            {
+                "name": "Harbour Logistics Hub",
+                "location": "Berth 7, South Port",
+                "status": "Active",
+                "zones": ["Zone D - Harbour Marshalling Yard", "Zone B - Gantry Crane Bay"]
+            },
         ]
         projects_by_name = {}
         for p_def in project_defs:
             p = db.query(Project).filter(Project.name == p_def["name"]).first()
             if not p:
-                p = Project(name=p_def["name"], location=p_def["location"], status=p_def["status"])
+                p = Project(
+                    name=p_def["name"],
+                    location=p_def["location"],
+                    status=p_def["status"],
+                    owner_id=user.id,
+                    zones=p_def["zones"]
+                )
                 db.add(p)
                 db.commit()
                 db.refresh(p)
                 print(f"[Seed] Created project: {p.name}")
+            else:
+                if not p.owner_id:
+                    p.owner_id = user.id
+                if not p.zones:
+                    p.zones = p_def["zones"]
+                db.commit()
+
+            # Ensure demo user is a project member
+            existing_pm = db.query(ProjectMember).filter(
+                ProjectMember.project_id == p.id,
+                ProjectMember.user_id == user.id
+            ).first()
+            if not existing_pm:
+                db.add(ProjectMember(project_id=p.id, user_id=user.id, role="Admin"))
+                db.commit()
             projects_by_name[p.name] = p
 
         north_tower = projects_by_name["North Tower Development"]
@@ -248,6 +288,25 @@ def seed_database():
         print("[Seed] Loading OSHA benchmark datasets...")
         benchmark_status = prepare_and_load_osha_benchmarks(db)
         print(f"[Seed] OSHA benchmarks seeded successfully (source: {benchmark_status}).")
+
+        # 8. Real AI Vision Results Synchronization for Safety Monitoring
+        print("[Seed] Synchronizing safety events and alerts directly from stored AI Vision analysis records...")
+        from app.services.safety_agent import sync_all_existing_vision_analyses
+        sync_stats = sync_all_existing_vision_analyses(db)
+        print(f"[Seed] AI Vision synchronization complete: {sync_stats}")
+
+        # 9. Ensure initial Multi-Agent Orchestration exists for latest evidence (idempotent)
+        from app.models import ComplianceAssessment, VisionAnalysis
+        if db.query(ComplianceAssessment).count() == 0:
+            latest_va = db.query(VisionAnalysis).order_by(VisionAnalysis.created_at.desc()).first()
+            target_pid = (latest_va.project_id if latest_va and latest_va.project_id else north_tower.id)
+            from app.agents.orchestrator import run_central_orchestration
+            orch_res = run_central_orchestration(
+                db=db,
+                project_id=target_pid,
+                vision_analysis_id=latest_va.id if latest_va else None
+            )
+            print(f"[Seed] Initial Multi-Agent Orchestration complete: {orch_res.get('overall_status')}")
 
         print("[Seed] Idempotent database seeding complete!")
     finally:

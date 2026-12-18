@@ -2,25 +2,29 @@
 
 **BuildSure AI** is an intelligent command center designed to monitor construction site telemetry, detect hazards early, compute dynamic risk indices, formulate actionable agentic mitigations, and present portfolio risk analytics on a modern web dashboard.
 
-Scoped to **Milestone 1: Site Risk Monitoring & Hazard Detection**.
+Includes full implementation of:
+- **Milestone 1**: Site Risk Monitoring & Hazard Detection.
+- **Milestone 2**: Agentic AI for Safety Monitoring with Construction Risk Analytics.
+- **Multi-Agent Platform & Reporting**: LangGraph Central Orchestrator coordinating 7 specialized evidence-driven agents, RBAC & project isolation, server-side event deduplication, live individual agent dashboards, Central Command Center, and downloadable Insurance Risk PDF reports.
 
 ---
 
 ## Table of Contents
 1. [Product Overview & Architecture](#product-overview--architecture)
 2. [Tech Stack](#tech-stack)
-3. [Prerequisites](#prerequisites)
-4. [Quickstart (Docker Compose)](#quickstart-docker-compose)
-5. [Local Development Setup](#local-development-setup)
-6. [Demo Credentials](#demo-credentials)
-7. [Risk Scoring Formulas](#risk-scoring-formulas)
-8. [Site Risk Agent Workflow (LangGraph)](#site-risk-agent-workflow-langgraph)
-9. [Computer Vision & PPE Detection](#computer-vision--ppe-detection)
-10. [OSHA Benchmark Dataset Guide](#osha-benchmark-dataset-guide)
-11. [Google Colab PPE Model Training](#google-colab-ppe-model-training)
-12. [API Reference](#api-reference)
-13. [Running Tests & Quality Assurance](#running-tests--quality-assurance)
-14. [Dataset Sources, Licenses & Known Limitations](#dataset-sources-licenses--known-limitations)
+3. [Milestone 2: Safety Monitoring & Analytics System](#milestone-2-safety-monitoring--analytics-system)
+4. [Prerequisites](#prerequisites)
+5. [Quickstart (Docker Compose)](#quickstart-docker-compose)
+6. [Local Development Setup](#local-development-setup)
+7. [Demo Credentials](#demo-credentials)
+8. [Risk Scoring & Decision Rules](#risk-scoring--decision-rules)
+9. [Safety Agent & Duplicate-Safe Alerting](#safety-agent--duplicate-safe-alerting)
+10. [Site Risk Agent Workflow (LangGraph)](#site-risk-agent-workflow-langgraph)
+11. [Computer Vision & PPE Detection](#computer-vision--ppe-detection)
+12. [OSHA Benchmark Dataset Guide](#osha-benchmark-dataset-guide)
+13. [API Reference](#api-reference)
+14. [Running Tests & Quality Assurance](#running-tests--quality-assurance)
+15. [Dataset Sources, Licenses & Known Limitations](#dataset-sources-licenses--known-limitations)
 
 ---
 
@@ -67,10 +71,70 @@ Construction sites face delayed incident reporting where hazards are frequently 
 ## Tech Stack
 - **Frontend**: React 18, Vite, Tailwind CSS v3.4 (NOT v4), Recharts, React Router v6, Axios, Lucide-react.
 - **Backend**: Python 3.10/3.11, FastAPI, Uvicorn, Pydantic v2, Pydantic-settings, SQLAlchemy 2.0, Psycopg2-binary.
-- **Database**: PostgreSQL 16 via Docker Compose; SQLite (`sqlite:///./buildsure.db`) supported as zero-config local fallback.
+- **Database**: PostgreSQL 16 via Docker Compose; SQLite (`sqlite:///./buildsure.db`) supported as zero-config local fallback with automated schema migrations.
 - **Authentication**: JWT (`pyjwt`) with `passlib[bcrypt]` (`bcrypt==4.0.1`).
-- **AI & Automation**: LangGraph for stateful agent execution; Anthropic / OpenAI / deterministic template fallback for mitigations; Ultralytics YOLOv8 for PPE computer vision detection + OpenCV (`opencv-python-headless`).
+- **AI & Orchestration**: LangGraph Central Orchestrator coordinating 7 independent agents (`site_monitoring`, `risk_assessment`, `safety_compliance`, `insurance_risk`, `worker_safety`, `incident_intelligence`, `recommendation`) + Milestone 1 Site Risk Agent; Anthropic / OpenAI / deterministic template fallback; Ultralytics YOLOv8 + OpenCV (`opencv-python-headless`).
+- **PDF Reporting**: ReportLab (`4.2.2`) generating auditable Event Insurance Risk PDFs and Project Risk PDFs embedding original + annotated site images and full multi-agent findings.
+- **Safety Decision Engine & RBAC**: Rule-based multi-tier evaluation, SHA-256 image hashing + active fingerprint database uniqueness constraints, and role-based access control (`Admin`, `Safety Officer`, `Project Manager`, `Viewer`) with per-project ownership & membership isolation.
 - **DevOps**: Docker, Docker Compose.
+
+---
+
+## Milestone 2: Safety Monitoring & Analytics System
+
+BuildSure AI Milestone 2 introduces comprehensive construction safety monitoring, autonomous agentic violation evaluation, duplicate-preventing alerting, and dynamic worker safety analytics.
+
+### 1. Safety Agent & Violation Categories
+The Safety Agent identifies, classifies, and creates structured safety events across the following standardized categories:
+- `Missing safety helmet`
+- `Missing safety vest`
+- `Missing required PPE` (gloves, eye protection, respiratory masks)
+- `Unsafe worker behavior` (bypassing guardrails, leaning over perimeter)
+- `Working without fall protection` (leading edge exposure without harness)
+- `Unauthorized zone access` (unpermitted entry to restricted areas)
+- `Improper tool handling` (untethered tools at height, defective cords)
+
+Every detected violation produces a structured safety event with:
+- Unique Event ID (`SEV-<timestamp>-<hash>`)
+- Worker ID (`W-104`, `W-108`, etc.)
+- Construction Project ID
+- Construction Zone (e.g. `Zone B - Scaffold Level 4`, `Zone C - Trench Excavation`)
+- Violation Category
+- Evaluated Risk Level (`High`, `Medium`, or `Low`)
+- Detection Timestamp & Evidence Reference
+- Event Status (`detected`, `evaluated`, `alert_generated`, `no_alert`, `resolved`)
+- Evaluation Rationale (`alert_required`, `decision_reason`)
+
+### 2. Safety Decision Engine
+Evaluates violations dynamically rather than classifying everything as High risk:
+- **High Risk**: Triggers immediate alert dispatch to the responsible safety officer.
+- **Medium Risk**:
+  - Triggers alert if in high-hazard zones (Scaffolding, Trench, Rooftop, Heavy Crane Lanes) OR if the worker has $\ge 1$ previous violation in the past 24 hours.
+  - If isolated in a standard zone with a clean recent record, records event without firing an alert.
+- **Low Risk**:
+  - Recorded for longitudinal trend analytics without an alert.
+  - Escalates to an alert only if the worker accumulates $\ge 3$ repeated infractions within the 24-hour lookback window.
+
+### 3. Duplicate Alert Prevention
+Duplicate alerts must never clutter safety officer feeds for the same unresolved incident:
+- **Stable Deduplication Key**: `p_{project_id}__w_{worker_id}__cat_{category}__z_{zone}`.
+- **Unresolved Alert Update**: Repeated detections of the same unresolved incident (`Open` or `Acknowledged`) increment `repeat_count` (e.g., `2x Detections`) and update `updated_at` without firing duplicate notifications.
+- **Resolution Lifecycle**: Resolving an alert (`Open` $\rightarrow$ `Acknowledged` $\rightarrow$ `Resolved`) archives the incident with resolution notes and unblocks future alerts for independent subsequent infractions.
+
+### 4. Dynamic Worker Safety Analytics
+100% computed dynamically from stored database records without hardcoded placeholders:
+- **9 Core KPIs**: Total violations, unique workers, High/Medium/Low counts, Open/Acknowledged/Resolved alerts, repeat violators.
+- **Zone Analysis**: Prominently highlights the highest violation zone (`Zone B - Scaffold Level 4`) and ranks all zones by severity.
+- **Violation Distribution**: Recharts horizontal breakdown and ranking of all categories.
+- **Repeat Offender Tracking**: Identifies workers with multi-infraction records for targeted coaching.
+- **Four-State Classification Clarity**:
+  1. Clean Worker Scan (No violation)
+  2. Evaluated No-Alert (Violation detected, but alert not required; displays exact reason)
+  3. Alert Generated (Open / Acknowledged)
+  4. Alert Resolved (Documented resolution notes)
+- **Multi-Dimensional Filters**: Filter by Zone, Risk Level, Violation Category, Worker ID, and Alert Status simultaneously.
+
+---
 
 ---
 
@@ -286,15 +350,51 @@ All protected endpoints require an `Authorization: Bearer <token>` header except
 - `POST /api/projects/{id}/images` — Upload image (max 10MB JPG/PNG), run YOLO PPE detection, draw bounding boxes, and create hazards/incidents.
 - `GET /api/projects/{id}/images` — List project images and detection logs.
 
-### Dashboard & Analytics
-- `GET /api/dashboard/summary` — Aggregate KPIs, portfolio risk score, 7-day trend, severity distribution, category breakdown, top hazards, and recent alerts.
-- `GET /api/benchmarks/osha` — Get OSHA historical citation benchmark shares.
-- `GET /api/alerts` — Get notifications and critical alerts.
-- `PATCH /api/alerts/{id}/read` — Mark alert as read.
+### Safety Events (Milestone 2)
+- `POST /api/safety-events` — Ingest a structured safety violation, evaluate via Safety Decision Engine, and trigger duplicate-safe alerting.
+- `GET /api/safety-events` — List and filter safety events (`project_id`, `zone`, `risk_level`, `violation_category`, `worker_id`, `event_status`).
+- `GET /api/safety-events/{id}` — Retrieve detailed record of a single safety event.
+- `GET /api/safety-events/categories` — List supported safety violation categories.
 
-### Site Risk Agent
+### Worker Safety Analytics (Milestone 2)
+- `GET /api/safety-analytics` — Dynamic safety metrics computed 100% from stored database events. Supports filters for `zone`, `risk_level`, `violation_category`, `worker_id`, `alert_status`, `start_date`, `end_date`.
+- `GET /api/safety-analytics/no-alerts` — List events evaluated by the decision engine where no alert was required, including exact decision reasons.
+
+### Alerts & Notifications (Milestones 1 & 2)
+- `GET /api/alerts` — List alerts with multi-dimensional filtering (`status`, `risk_level`, `zone`, `worker_id`, `violation_category`, `project_id`).
+- `GET /api/alerts/history` — Audit trail of all active and resolved alerts with timestamps and resolution notes.
+- `GET /api/alerts/{id}` — Get single alert details.
+- `PATCH /api/alerts/{id}/acknowledge` — Transition alert to `Acknowledged` with timestamp and officer name.
+- `PATCH /api/alerts/{id}/resolve` — Resolve alert with required resolution notes (`Open` / `Acknowledged` $\rightarrow$ `Resolved`).
+- `PATCH /api/alerts/{id}/read` — Mark alert notification as read.
+
+### Multi-Agent Orchestrator & Individual Agents
+- `GET /api/agents/overview` — Live execution summary cards for all 7 specialized agents + central orchestrator history.
+- `GET /api/agents/{agent_name}/dashboard` — Full live dashboard data (status, findings, image evidence, domain records, execution history) for any of the 7 agents.
+- `POST /api/agents/{agent_name}/run/{project_id}` — Execute an individual agent against a project / image.
+- `POST /api/agents/{agent_name}/retry/{project_id}` — Retry a failed agent safely without duplicating previously created events.
+- `POST /api/agents/orchestrate/{project_id}` — Trigger the LangGraph Central Orchestrator (`simulate_failure_agent` supported for fault-isolation testing).
+- `GET /api/compliance`, `GET /api/insurance`, `GET /api/recommendations`, `GET/PATCH /api/corrective-actions` — Structured domain endpoints.
+
+### Event Traceability & PDF Reports
+- `GET /api/safety-events/{event_id}/details` — Complete evidence chain (`Original image -> Annotated image -> Findings -> Risk -> Compliance -> Insurance -> History`).
+- `GET /api/safety-events/{event_id}/history` — Auditable lifecycle trail.
+- `PATCH /api/safety-events/{event_id}/resolve` — Resolve event and unblock future independent occurrences.
+- `GET /api/reports/event/{event_id}/download` — Generate & download Insurance Risk PDF report (with original & annotated images).
+- `GET /api/reports/project/{project_id}/download` — Generate & download Complete Project Risk PDF report.
+
+### Auth & RBAC Management
+- `GET /api/auth/users`, `PATCH /api/auth/users/{user_id}/role` — Admin-only RBAC user management (`Admin`, `Safety Officer`, `Project Manager`, `Viewer`).
+- `GET/POST /api/projects/{project_id}/members` — Per-project membership & ownership access control.
+
+### Site Risk Agent (Milestone 1)
 - `POST /api/agent/run/{project_id}` — Trigger LangGraph Site Risk Agent workflow on project.
 - `GET /api/agent/runs` — Get historical agent execution audit log.
+
+### Dashboard & Command Center
+- `GET /api/dashboard/command-center` — Unified Central Command Center payload (real assessable compliance score, image narrative *"What is happening at this site?"*, 7 live agent cards, filterable unified event feed).
+- `GET /api/dashboard/summary` — Aggregate portfolio risk KPIs, 7-day trend, severity distribution, category breakdown, top hazards, and recent alerts.
+- `GET /api/benchmarks/osha` — Get OSHA historical citation benchmark shares.
 
 ### Health Check
 - `GET /api/health` — Returns status of active vision models, LLM provider, and OSHA benchmark data source.
@@ -326,7 +426,8 @@ npm run build
 - **BuildSure AI Platform**: MIT License.
 
 ### Known Limitations & Design Choices
-1. **OSHA Data Context**: OSHA enforcement data is historical US regulatory data used for contextual benchmark comparisons, **not** real-time predictive hazard monitoring.
+1. **OSHA Data Context**: OSHA enforcement data is historical US regulatory data used for contextual benchmark comparisons, **not** real-time predictive hazard monitoring. Regional India BOCW / IS standards shown in Safety Compliance assessments are advisory checklists rather than binding legal audits.
 2. **Simplified Fallbacks**: If no LLM API key is provided, deterministic safety templates are used. If custom weights (`ppe_best.pt`) are absent, stock COCO `yolov8n.pt` is used.
-3. **Compliance Rate**: Compliance rate is currently fixed at an illustrative constant 50% for Milestone 1. Full regulatory compliance tracking is scheduled for Milestone 2.
-4. **Milestone Scoping**: Compliance and Insurance pages are intentionally designed as clean "Coming in a later milestone" previews.
+3. **Assessable Compliance**: Compliance rate is calculated strictly over visually assessable checklist items; unobservable requirements (e.g., hidden electrical grounding, buried shoring engineering specs) are marked `"Unable to Verify"` and excluded from the denominator rather than fabricated.
+4. **Insurance Policy Data**: Because carrier policy integrations are not configured by default, `policy_status` is explicitly reported as `"Unavailable - Policy Data Not Configured"` and no premiums, coverage limits, or claim payouts are fabricated.
+5. **Worker Anonymization**: Worker identifiers (`W-101`, `Worker #1`) represent anonymous spatial/safety tracking IDs; the system does not perform facial recognition or guess personal identities.

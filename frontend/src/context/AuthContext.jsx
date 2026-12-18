@@ -21,7 +21,9 @@ export const AuthProvider = ({ children }) => {
           localStorage.setItem('user', JSON.stringify(res.data));
         } catch (err) {
           console.error("Token verification failed:", err);
-          logout();
+          if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+            logout();
+          }
         }
       }
       setLoading(false);

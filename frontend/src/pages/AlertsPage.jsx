@@ -6,15 +6,23 @@ import {
   Info,
   ShieldAlert,
   Clock,
-  Filter
+  Filter,
+  Repeat,
+  Check
 } from 'lucide-react';
 import { alertsApi, projectsApi } from '../api/client';
+import Modal from '../components/Modal';
 
 const AlertsPage = () => {
   const [alerts, setAlerts] = useState([]);
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState('all'); // 'all', 'unread', 'critical'
+  const [filter, setFilter] = useState('all'); // 'all', 'open', 'critical', 'resolved'
+
+  // Resolve modal state
+  const [resolveTarget, setResolveTarget] = useState(null);
+  const [resolutionNotes, setResolutionNotes] = useState('');
+  const [resolving, setResolving] = useState(false);
 
   const fetchData = async () => {
     try {
@@ -46,6 +54,37 @@ const AlertsPage = () => {
     }
   };
 
+  const handleAcknowledge = async (id) => {
+    try {
+      await alertsApi.acknowledge(id, { officer_name: 'Safety Officer Sarah Jenkins' });
+      await fetchData();
+    } catch (err) {
+      alert('Failed to acknowledge alert.');
+    }
+  };
+
+  const handleOpenResolve = (alertItem) => {
+    setResolveTarget(alertItem);
+    setResolutionNotes(`Violation addressed for worker ${alertItem.worker_id || 'site'}; corrective action completed.`);
+  };
+
+  const handleConfirmResolve = async () => {
+    if (!resolveTarget) return;
+    setResolving(true);
+    try {
+      await alertsApi.resolve(resolveTarget.id, {
+        resolution_notes: resolutionNotes,
+        officer_name: 'Safety Officer Sarah Jenkins'
+      });
+      setResolveTarget(null);
+      await fetchData();
+    } catch (err) {
+      alert('Failed to resolve alert.');
+    } finally {
+      setResolving(false);
+    }
+  };
+
   const getProjectName = (pid) => {
     if (!pid) return 'Portfolio Level';
     const p = projects.find((proj) => proj.id === pid);
@@ -53,8 +92,9 @@ const AlertsPage = () => {
   };
 
   const filteredAlerts = alerts.filter((a) => {
-    if (filter === 'unread') return !a.is_read;
-    if (filter === 'critical') return a.level === 'critical';
+    if (filter === 'open') return a.status === 'Open' || (!a.is_read && !a.status);
+    if (filter === 'critical') return a.risk_level === 'High' || a.level === 'critical';
+    if (filter === 'resolved') return a.status === 'Resolved';
     return true;
   });
 
@@ -67,7 +107,7 @@ const AlertsPage = () => {
             Safety Notifications &amp; Alerts
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Real-time proactive escalations from IoT telemetry, weather spikes, and Site Risk Agent
+            Real-time proactive escalations from IoT telemetry, PPE detection, and Site Risk Agent
           </p>
         </div>
 
@@ -82,12 +122,12 @@ const AlertsPage = () => {
             All ({alerts.length})
           </button>
           <button
-            onClick={() => setFilter('unread')}
+            onClick={() => setFilter('open')}
             className={`px-3 py-1.5 rounded-lg transition-colors ${
-              filter === 'unread' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              filter === 'open' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Unread ({alerts.filter((a) => !a.is_read).length})
+            Open ({alerts.filter((a) => a.status === 'Open' || (!a.status && !a.is_read)).length})
           </button>
           <button
             onClick={() => setFilter('critical')}
@@ -96,6 +136,14 @@ const AlertsPage = () => {
             }`}
           >
             Critical
+          </button>
+          <button
+            onClick={() => setFilter('resolved')}
+            className={`px-3 py-1.5 rounded-lg transition-colors ${
+              filter === 'resolved' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Resolved ({alerts.filter((a) => a.status === 'Resolved').length})
           </button>
         </div>
       </div>
@@ -120,40 +168,70 @@ const AlertsPage = () => {
             <div
               key={alert.id}
               className={`p-5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                !alert.is_read ? 'bg-white shadow-md border-slate-200' : 'bg-slate-50/70 border-slate-200/70 opacity-80'
+                alert.status === 'Open' || !alert.is_read
+                  ? 'bg-white shadow-md border-slate-200'
+                  : 'bg-slate-50/70 border-slate-200/70 opacity-90'
               }`}
             >
               <div className="flex items-start gap-4">
                 <div className={`p-2.5 rounded-xl shrink-0 ${
-                  alert.level === 'critical'
+                  alert.risk_level === 'High' || alert.level === 'critical'
                     ? 'bg-red-100 text-red-600'
-                    : alert.level === 'warning'
+                    : alert.risk_level === 'Medium' || alert.level === 'warning'
                     ? 'bg-amber-100 text-amber-600'
                     : 'bg-blue-100 text-blue-600'
                 }`}>
-                  {alert.level === 'critical' ? (
+                  {alert.risk_level === 'High' || alert.level === 'critical' ? (
                     <ShieldAlert className="w-5 h-5" />
-                  ) : alert.level === 'warning' ? (
+                  ) : alert.risk_level === 'Medium' || alert.level === 'warning' ? (
                     <AlertTriangle className="w-5 h-5" />
                   ) : (
                     <Info className="w-5 h-5" />
                   )}
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${
-                      alert.level === 'critical'
+                      alert.risk_level === 'High' || alert.level === 'critical'
                         ? 'bg-red-100 text-red-800'
-                        : alert.level === 'warning'
+                        : alert.risk_level === 'Medium' || alert.level === 'warning'
                         ? 'bg-amber-100 text-amber-800'
                         : 'bg-blue-100 text-blue-800'
                     }`}>
-                      {alert.level}
+                      {alert.risk_level || alert.level}
                     </span>
-                    <span className="text-xs font-semibold text-slate-600">
-                      {getProjectName(alert.project_id)}
-                    </span>
+
+                    {alert.status && (
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        alert.status === 'Open'
+                          ? 'bg-rose-100 text-rose-700'
+                          : alert.status === 'Acknowledged'
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-emerald-100 text-emerald-700'
+                      }`}>
+                        {alert.status}
+                      </span>
+                    )}
+
+                    {alert.repeat_count > 1 && (
+                      <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold flex items-center gap-1">
+                        <Repeat className="w-3 h-3" /> {alert.repeat_count}x Detections
+                      </span>
+                    )}
+
+                    {alert.worker_id && (
+                      <span className="text-xs font-bold text-slate-800">
+                        Worker: {alert.worker_id}
+                      </span>
+                    )}
+
+                    {alert.zone && (
+                      <span className="text-xs text-slate-500 font-semibold">
+                        ({alert.zone})
+                      </span>
+                    )}
+
                     <span className="text-slate-300">•</span>
                     <span className="text-[11px] text-slate-400">
                       {new Date(alert.created_at).toLocaleString()}
@@ -163,25 +241,89 @@ const AlertsPage = () => {
                   <p className="text-sm font-bold text-slate-800 leading-snug">
                     {alert.message}
                   </p>
+
+                  {alert.recommended_action && (
+                    <p className="text-xs text-slate-600">
+                      <strong>Recommended:</strong> {alert.recommended_action}
+                    </p>
+                  )}
+
+                  {alert.resolution_notes && (
+                    <p className="text-xs text-emerald-700 font-semibold">
+                      ✓ Resolved: {alert.resolution_notes}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              {!alert.is_read ? (
-                <button
-                  onClick={() => handleMarkRead(alert.id)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors shrink-0 self-start sm:self-auto"
-                >
-                  Mark as read
-                </button>
-              ) : (
-                <span className="text-xs text-slate-400 font-semibold px-4 shrink-0">
-                  Read
-                </span>
-              )}
+              {/* Status Action Buttons */}
+              <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+                {alert.status === 'Open' && (
+                  <button
+                    onClick={() => handleAcknowledge(alert.id)}
+                    className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition-colors shadow-sm"
+                  >
+                    Acknowledge
+                  </button>
+                )}
+
+                {alert.status !== 'Resolved' && (
+                  <button
+                    onClick={() => handleOpenResolve(alert)}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors shadow-sm"
+                  >
+                    Resolve
+                  </button>
+                )}
+
+                {alert.status === 'Resolved' && (
+                  <span className="text-xs font-bold text-emerald-600 px-3 flex items-center gap-1">
+                    <CheckCircle2 className="w-4 h-4" /> Resolved
+                  </span>
+                )}
+              </div>
             </div>
           ))
         )}
       </div>
+
+      {/* RESOLUTION MODAL */}
+      <Modal
+        isOpen={Boolean(resolveTarget)}
+        onClose={() => setResolveTarget(null)}
+        title={`Resolve Alert #${resolveTarget?.id}`}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-500">
+            Document corrective safety actions. Resolved alerts remain in historical audits.
+          </p>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Resolution Notes</label>
+            <textarea
+              rows={3}
+              value={resolutionNotes}
+              onChange={(e) => setResolutionNotes(e.target.value)}
+              className="w-full text-xs font-semibold px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              onClick={() => setResolveTarget(null)}
+              className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              disabled={resolving || !resolutionNotes.trim()}
+              onClick={handleConfirmResolve}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
+            >
+              {resolving ? 'Resolving...' : 'Confirm Resolution'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };
